@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
-import { Plus, Trash2, Pencil, Check, X, LayoutDashboard, Merge } from 'lucide-react';
+import { Plus, Trash2, Pencil, Check, X, LayoutDashboard, Merge, Image as ImageIcon } from 'lucide-react';
 import Link from 'next/link';
 
 const SRI_LANKA_DISTRICTS = [
@@ -57,6 +57,39 @@ export default function AdminPage() {
   const [expandedEventLocations, setExpandedEventLocations] = useState({});
   const [auditItems, setAuditItems] = useState([]);
   const [loadingItems, setLoadingItems] = useState(false);
+
+  const [expandedBrandId, setExpandedBrandId] = useState(null);
+  const [brandPhotos, setBrandPhotos] = useState([]);
+  const [loadingBrandPhotos, setLoadingBrandPhotos] = useState(false);
+  const [brandsWithPhotos, setBrandsWithPhotos] = useState(new Set());
+
+  const handleToggleBrandExpand = async (brandId) => {
+    if (expandedBrandId === brandId) {
+      setExpandedBrandId(null);
+      setBrandPhotos([]);
+      return;
+    }
+    
+    setExpandedBrandId(brandId);
+    setLoadingBrandPhotos(true);
+    try {
+      const { data, error } = await supabase
+        .from('audit_items')
+        .select('id, proof_photo_url, count')
+        .eq('brand_id', brandId)
+        .not('proof_photo_url', 'is', null);
+        
+      if (!error && data) {
+        setBrandPhotos(data);
+      } else {
+        setBrandPhotos([]);
+      }
+    } catch (err) {
+      console.error('Error fetching brand photos:', err);
+    } finally {
+      setLoadingBrandPhotos(false);
+    }
+  };
 
   const handleToggleExpand = async (auditId) => {
     if (expandedAuditId === auditId) {
@@ -138,6 +171,16 @@ export default function AdminPage() {
         
       if (!brandsError && brandsData) {
         setBrands(brandsData);
+      }
+
+      // Fetch brands with photos
+      const { data: photosData, error: photosError } = await supabase
+        .from('audit_items')
+        .select('brand_id')
+        .not('proof_photo_url', 'is', null);
+        
+      if (!photosError && photosData) {
+        setBrandsWithPhotos(new Set(photosData.map(item => item.brand_id)));
       }
 
       // Fetch events
@@ -788,6 +831,16 @@ export default function AdminPage() {
                       <>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                           <span>{mainBrand.name}</span>
+                          {brandsWithPhotos.has(mainBrand.id) && (
+                            <button 
+                              type="button" 
+                              onClick={(e) => { e.stopPropagation(); handleToggleBrandExpand(mainBrand.id); }}
+                              style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--color-teal)', padding: '2px', display: 'flex', alignItems: 'center' }}
+                              title="View Photos"
+                            >
+                              <ImageIcon size={16} />
+                            </button>
+                          )}
                           {mainBrand.is_custom && <span style={{ fontSize: '0.75rem', background: 'var(--color-sour-apple)', padding: '2px 6px', borderRadius: '4px', color: 'var(--color-forest)' }}>Custom</span>}
                         </div>
                         <div style={{ display: 'flex', gap: '4px' }}>
@@ -802,13 +855,27 @@ export default function AdminPage() {
                     )}
                   </div>
                   
+                  {expandedBrandId === mainBrand.id && (
+                    <div style={{ padding: '8px', background: 'var(--color-surface)', borderRadius: '4px', marginTop: '8px', marginBottom: '8px' }}>
+                      <h5 style={{ margin: '0 0 8px 0', fontSize: '0.85rem' }}>Photos ({loadingBrandPhotos ? '...' : brandPhotos.length})</h5>
+                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                        {!loadingBrandPhotos && brandPhotos.length === 0 && <span style={{fontSize: '0.8rem'}}>No photos available.</span>}
+                        {brandPhotos.map(photo => (
+                          <a key={photo.id} href={photo.proof_photo_url} target="_blank" rel="noreferrer">
+                            <img src={photo.proof_photo_url} alt="Proof" style={{ width: '40px', height: '40px', objectFit: 'cover', borderRadius: '4px', border: '1px solid var(--color-jade)' }} />
+                          </a>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Sub-brands */}
                   <div style={{ paddingLeft: 'var(--spacing-lg)' }}>
                     {brands.filter(b => b.parent_id === mainBrand.id).map(subBrand => (
-                      <div 
-                        key={subBrand.id} 
-                        className="flex-between" 
-                        style={{ padding: '6px 0', borderBottom: '1px solid var(--color-surface)', cursor: 'grab' }}
+                      <div key={subBrand.id}>
+                        <div 
+                          className="flex-between" 
+                          style={{ padding: '6px 0', borderBottom: '1px solid var(--color-surface)', cursor: 'grab' }}
                         draggable
                         onDragStart={(e) => handleDragStart(e, subBrand)}
                       >
@@ -838,6 +905,16 @@ export default function AdminPage() {
                           <>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--color-charcoal)' }}>
                               <span>└ {subBrand.name}</span>
+                              {brandsWithPhotos.has(subBrand.id) && (
+                                <button 
+                                  type="button" 
+                                  onClick={(e) => { e.stopPropagation(); handleToggleBrandExpand(subBrand.id); }}
+                                  style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--color-teal)', padding: '2px', display: 'flex', alignItems: 'center' }}
+                                  title="View Photos"
+                                >
+                                  <ImageIcon size={14} />
+                                </button>
+                              )}
                               {subBrand.is_custom && <span style={{ fontSize: '0.7rem', background: 'var(--color-sour-apple)', padding: '2px 4px', borderRadius: '4px', color: 'var(--color-forest)' }}>Custom</span>}
                             </div>
                             <div style={{ display: 'flex', gap: '4px' }}>
@@ -849,6 +926,20 @@ export default function AdminPage() {
                               </button>
                             </div>
                           </>
+                        )}
+                        </div>
+                        {expandedBrandId === subBrand.id && (
+                          <div style={{ padding: '8px', background: 'var(--color-surface)', borderRadius: '4px', marginTop: '4px', marginBottom: '8px' }}>
+                            <h5 style={{ margin: '0 0 8px 0', fontSize: '0.85rem' }}>Photos ({loadingBrandPhotos ? '...' : brandPhotos.length})</h5>
+                            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                              {!loadingBrandPhotos && brandPhotos.length === 0 && <span style={{fontSize: '0.8rem'}}>No photos available.</span>}
+                              {brandPhotos.map(photo => (
+                                <a key={photo.id} href={photo.proof_photo_url} target="_blank" rel="noreferrer">
+                                  <img src={photo.proof_photo_url} alt="Proof" style={{ width: '40px', height: '40px', objectFit: 'cover', borderRadius: '4px', border: '1px solid var(--color-jade)' }} />
+                                </a>
+                              ))}
+                            </div>
+                          </div>
                         )}
                       </div>
                     ))}
