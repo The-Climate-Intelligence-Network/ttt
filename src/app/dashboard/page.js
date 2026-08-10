@@ -149,7 +149,7 @@ export default function PublicDashboard() {
           const targetBrandName = allBrands.find(b => b.id === targetBrandId)?.name || brandData.name;
 
           if (!brandCounts[targetBrandName]) {
-            brandCounts[targetBrandName] = { total: 0, subBrands: {} };
+            brandCounts[targetBrandName] = { id: targetBrandId, total: 0, subBrands: {} };
           }
           brandCounts[targetBrandName].total += item.count;
 
@@ -174,7 +174,7 @@ export default function PublicDashboard() {
         });
 
         const sortedStats = Object.entries(brandCounts)
-          .map(([name, data]) => ({ name, count: data.total, subBrands: data.subBrands }))
+          .map(([name, data]) => ({ id: data.id, name, count: data.total, subBrands: data.subBrands }))
           .sort((a, b) => b.count - a.count);
 
         const sortedSeparatedStats = Object.entries(separatedBrandCounts)
@@ -233,7 +233,7 @@ export default function PublicDashboard() {
       <BrandLeaderboard stats={stats} separatedStats={separatedStats} />
 
       {/* Photo Gallery */}
-      <PhotoGallery photos={photos} brands={brands} />
+      <PhotoGallery photos={photos} brands={brands} stats={stats} />
 
       {/* Event Map */}
       <EventMap events={events} />

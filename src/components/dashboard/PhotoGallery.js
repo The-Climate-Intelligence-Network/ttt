@@ -4,7 +4,7 @@ import { useState, useMemo } from 'react';
 import Image from 'next/image';
 import { X, Search, Layers } from 'lucide-react';
 
-export default function PhotoGallery({ photos, brands }) {
+export default function PhotoGallery({ photos, brands, stats = [] }) {
   const [selectedBrand, setSelectedBrand] = useState('all');
   const [lightboxPhoto, setLightboxPhoto] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -18,27 +18,52 @@ export default function PhotoGallery({ photos, brands }) {
     return map;
   }, [brands]);
 
-  // Calculate total audit score (sum of item counts) per parent brand (including sub-brands)
+  // Lookup audit score per parent brand directly from pre-calculated stats (or fallback)
   const brandAuditScores = useMemo(() => {
     const scores = {};
-    photos.forEach(p => {
-      if (!p.brand_id) return;
-      const brand = brandMap[p.brand_id];
-      if (!brand) return;
-      
-      const parentId = brand.parent_id || brand.id;
-      const itemScore = p.count || 1;
-      scores[parentId] = (scores[parentId] || 0) + itemScore;
-      if (brand.id !== parentId) {
-        scores[brand.id] = (scores[brand.id] || 0) + itemScore;
-      }
-    });
+    if (stats && stats.length > 0) {
+      stats.forEach(s => {
+        if (s.id) scores[s.id] = s.count;
+      });
+    } else {
+      photos.forEach(p => {
+        if (!p.brand_id) return;
+        const brand = brandMap[p.brand_id];
+        if (!brand) return;
+        const parentId = brand.parent_id || brand.id;
+        scores[parentId] = (scores[parentId] || 0) + (p.count || 1);
+      });
+    }
     return scores;
-  }, [photos, brandMap]);
+  }, [stats, photos, brandMap]);
 
-  // Get list of parent brands that actually have photos, sorted by total audit score descending
+  // Get list of parent brands pre-sorted directly by leaderboard rank
   const brandsWithPhotos = useMemo(() => {
     const brandIdsWithPhotos = new Set(photos.map(p => p.brand_id).filter(Boolean));
+
+    if (stats && stats.length > 0) {
+      const statsBrandList = [];
+      const statsSeen = new Set();
+
+      stats.forEach(s => {
+        const brandObj = brandMap[s.id] || brands.find(b => b.id === s.id || b.name === s.name);
+        if (brandObj && !brandObj.parent_id && !statsSeen.has(brandObj.id)) {
+          statsSeen.add(brandObj.id);
+          statsBrandList.push(brandObj);
+        }
+      });
+
+      // Append any remaining parent brands with photos not in stats
+      brands.forEach(b => {
+        if (!b.parent_id && !statsSeen.has(b.id)) {
+          if (brandIdsWithPhotos.has(b.id)) {
+            statsBrandList.push(b);
+          }
+        }
+      });
+
+      return statsBrandList;
+    }
 
     return brands.filter(b => {
       if (b.parent_id) return false;
@@ -50,7 +75,7 @@ export default function PhotoGallery({ photos, brands }) {
       const scoreB = brandAuditScores[b.id] || 0;
       return scoreB - scoreA || a.name.localeCompare(b.name);
     });
-  }, [photos, brands, brandAuditScores]);
+  }, [stats, photos, brands, brandMap, brandAuditScores]);
 
   // Map parent brand ID to rank order (0 = top brand with highest photo count)
   const parentBrandRankMap = useMemo(() => {
