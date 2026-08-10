@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import Image from 'next/image';
 import { X, Search, Layers } from 'lucide-react';
 
@@ -8,6 +8,16 @@ export default function PhotoGallery({ photos, brands, stats = [] }) {
   const [selectedBrand, setSelectedBrand] = useState('all');
   const [lightboxPhoto, setLightboxPhoto] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [isMobile, setIsMobile] = useState(false);
+
+  useEffect(() => {
+    const checkMobile = () => {
+      setIsMobile(window.innerWidth <= 768);
+    };
+    checkMobile();
+    window.addEventListener('resize', checkMobile);
+    return () => window.removeEventListener('resize', checkMobile);
+  }, []);
 
   // Build brand lookup map
   const brandMap = useMemo(() => {
@@ -93,7 +103,7 @@ export default function PhotoGallery({ photos, brands, stats = [] }) {
     return brandsWithPhotos.filter(b => b.name.toLowerCase().includes(lowerQuery));
   }, [brandsWithPhotos, searchQuery]);
 
-  // Filter & sort photos by top brand rank descending (max 10 photos per brand in Top 10 gallery)
+  // Filter & sort photos by top brand rank descending (max 5 photos per brand on mobile, 10 on desktop in Top 10 gallery)
   const filteredPhotos = useMemo(() => {
     let result = [];
 
@@ -102,6 +112,7 @@ export default function PhotoGallery({ photos, brands, stats = [] }) {
       const top10ParentSet = new Set(top10Parents);
 
       const brandPhotoCountsInTop10 = {};
+      const maxPhotosPerBrand = isMobile ? 5 : 10;
 
       for (const p of photos) {
         if (!p.brand_id) continue;
@@ -110,7 +121,7 @@ export default function PhotoGallery({ photos, brands, stats = [] }) {
 
         if (top10ParentSet.has(parentId)) {
           const currentCount = brandPhotoCountsInTop10[parentId] || 0;
-          if (currentCount < 10) {
+          if (currentCount < maxPhotosPerBrand) {
             brandPhotoCountsInTop10[parentId] = currentCount + 1;
             result.push(p);
           }
@@ -146,7 +157,7 @@ export default function PhotoGallery({ photos, brands, stats = [] }) {
 
       return (b.count || 0) - (a.count || 0);
     });
-  }, [photos, selectedBrand, brands, brandMap, brandsWithPhotos, parentBrandRankMap]);
+  }, [photos, selectedBrand, brands, brandMap, brandsWithPhotos, parentBrandRankMap, isMobile]);
 
   // Generate random-looking yet stable tile spans for photos based on photo ID/URL hash
   const tileSpanMap = useMemo(() => {
