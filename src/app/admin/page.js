@@ -1,8 +1,9 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
-import { Plus, Trash2, Pencil, Check, X, LayoutDashboard, Merge, Image as ImageIcon } from 'lucide-react';
+import { Plus, Trash2, Pencil, Check, X, LayoutDashboard, Merge, Image as ImageIcon, MapPin } from 'lucide-react';
 import Link from 'next/link';
+import GooglePlacesInput from '@/components/admin/GooglePlacesInput';
 
 const SRI_LANKA_DISTRICTS = [
   "Ampara", "Anuradhapura", "Badulla", "Batticaloa", "Colombo", 
@@ -25,6 +26,8 @@ export default function AdminPage() {
   const [newOrganization, setNewOrganization] = useState('');
   const [newDistrict, setNewDistrict] = useState('');
   const [newLocation, setNewLocation] = useState('');
+  const [newPointString, setNewPointString] = useState(null);
+  const [newPlaceId, setNewPlaceId] = useState(null);
   const [newDate, setNewDate] = useState('');
   const [isMultiLocation, setIsMultiLocation] = useState(false);
   const [multiLocations, setMultiLocations] = useState(['']);
@@ -37,7 +40,9 @@ export default function AdminPage() {
     location: '',
     event_date: '',
     is_multi_location: false,
-    locations: ['']
+    locations: [''],
+    pointString: null,
+    place_id: null
   });
 
   const [bulkBrandsText, setBulkBrandsText] = useState('');
@@ -186,7 +191,7 @@ export default function AdminPage() {
       // Fetch events
       const { data: eventsData, error: eventsError } = await supabase
         .from('events')
-        .select('id, name, is_active, event_date, district, location, is_multi_location, locations, organization')
+        .select('id, name, is_active, event_date, district, location, is_multi_location, locations, organization, place_id, coordinates')
         .order('created_at', { ascending: false });
         
       if (!eventsError && eventsData) {
@@ -423,18 +428,27 @@ export default function AdminPage() {
     if (!newEventName.trim()) return;
     
     try {
+      const insertData = { 
+        name: newEventName.trim(), 
+        is_active: true,
+        organization: newOrganization.trim() || null,
+        district: newDistrict.trim() || null,
+        location: newLocation.trim() || null,
+        event_date: newDate || null,
+        is_multi_location: isMultiLocation,
+        locations: isMultiLocation ? multiLocations.filter(l => l.trim() !== '') : []
+      };
+
+      if (newPointString) {
+        insertData.coordinates = newPointString;
+      }
+      if (newPlaceId) {
+        insertData.place_id = newPlaceId;
+      }
+
       const { error } = await supabase
         .from('events')
-        .insert({ 
-          name: newEventName.trim(), 
-          is_active: true,
-          organization: newOrganization.trim() || null,
-          district: newDistrict.trim() || null,
-          location: newLocation.trim() || null,
-          event_date: newDate || null,
-          is_multi_location: isMultiLocation,
-          locations: isMultiLocation ? multiLocations.filter(l => l.trim() !== '') : []
-        });
+        .insert(insertData);
         
       if (!error) {
         alert(`Event "${newEventName}" added successfully.`);
@@ -442,6 +456,8 @@ export default function AdminPage() {
         setNewOrganization('');
         setNewDistrict('');
         setNewLocation('');
+        setNewPointString(null);
+        setNewPlaceId(null);
         setNewDate('');
         setIsMultiLocation(false);
         setMultiLocations(['']);
@@ -472,6 +488,20 @@ export default function AdminPage() {
   };
 
   const handleEditEventClick = (event) => {
+    let initialPointString = null;
+    if (event.coordinates) {
+      if (typeof event.coordinates === 'object' && event.coordinates.coordinates) {
+        const lng = event.coordinates.coordinates[0];
+        const lat = event.coordinates.coordinates[1];
+        initialPointString = `POINT(${lng} ${lat})`;
+      } else if (typeof event.coordinates === 'string') {
+        const match = event.coordinates.match(/POINT\s*\(\s*([-\d.]+)\s+([-\d.]+)\s*\)/i);
+        if (match) {
+          initialPointString = `POINT(${match[1]} ${match[2]})`;
+        }
+      }
+    }
+
     setEditingEventId(event.id);
     setEditEventData({
       name: event.name || '',
@@ -480,23 +510,34 @@ export default function AdminPage() {
       location: event.location || '',
       event_date: event.event_date || '',
       is_multi_location: event.is_multi_location || false,
-      locations: event.locations && event.locations.length > 0 ? event.locations : ['']
+      locations: event.locations && event.locations.length > 0 ? event.locations : [''],
+      pointString: initialPointString,
+      place_id: event.place_id || null
     });
   };
 
   const handleEditEventSave = async (eventId) => {
     try {
+      const updateData = {
+        name: editEventData.name.trim(),
+        organization: editEventData.organization.trim() || null,
+        district: editEventData.district.trim() || null,
+        location: editEventData.location.trim() || null,
+        event_date: editEventData.event_date || null,
+        is_multi_location: editEventData.is_multi_location,
+        locations: editEventData.is_multi_location ? editEventData.locations.filter(l => l.trim() !== '') : []
+      };
+
+      if (editEventData.pointString) {
+        updateData.coordinates = editEventData.pointString;
+      }
+      if (editEventData.place_id) {
+        updateData.place_id = editEventData.place_id;
+      }
+
       const { error } = await supabase
         .from('events')
-        .update({
-          name: editEventData.name.trim(),
-          organization: editEventData.organization.trim() || null,
-          district: editEventData.district.trim() || null,
-          location: editEventData.location.trim() || null,
-          event_date: editEventData.event_date || null,
-          is_multi_location: editEventData.is_multi_location,
-          locations: editEventData.is_multi_location ? editEventData.locations.filter(l => l.trim() !== '') : []
-        })
+        .update(updateData)
         .eq('id', eventId);
         
       if (!error) {
@@ -1093,8 +1134,17 @@ export default function AdminPage() {
               </div>
             ) : (
               <div style={{ marginBottom: 'var(--spacing-md)' }}>
-                <label style={{ display: 'block', marginBottom: 'var(--spacing-sm)' }}>Base Location</label>
-                <input type="text" value={newLocation} onChange={e => setNewLocation(e.target.value)} placeholder="Event location..." />
+                <label style={{ display: 'block', marginBottom: 'var(--spacing-sm)', fontWeight: 'bold' }}>Base Location (Google Places Search)</label>
+                <GooglePlacesInput 
+                  value={newLocation}
+                  onChange={val => setNewLocation(val)}
+                  onPlaceSelect={place => {
+                    setNewLocation(place.name);
+                    setNewPointString(place.pointString);
+                    setNewPlaceId(place.placeId);
+                  }}
+                  placeholder="Search location on Google Places..."
+                />
               </div>
             )}
 
@@ -1173,13 +1223,23 @@ export default function AdminPage() {
                           <button type="button" onClick={() => setEditEventData({...editEventData, locations: [...editEventData.locations, '']})} style={{ background: 'transparent', border: '1px dashed var(--color-jade)', color: 'var(--color-forest)', padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', fontSize: '0.8rem', alignSelf: 'flex-start' }}>+ Add Location</button>
                         </div>
                       ) : (
-                        <input 
-                          type="text" 
-                          value={editEventData.location} 
-                          onChange={e => setEditEventData({...editEventData, location: e.target.value})} 
-                          placeholder="Location"
-                          style={{ padding: '8px', borderRadius: '4px', border: '1px solid var(--color-surface)' }}
-                        />
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                          <label style={{ fontSize: '0.85rem', fontWeight: 'bold', color: 'var(--color-forest)' }}>Location (Google Places Search)</label>
+                          <GooglePlacesInput 
+                            value={editEventData.location}
+                            onChange={val => setEditEventData({ ...editEventData, location: val })}
+                            onPlaceSelect={place => {
+                              setEditEventData({
+                                ...editEventData,
+                                location: place.name,
+                                pointString: place.pointString,
+                                place_id: place.placeId
+                              });
+                            }}
+                            coordinatesBadge={editEventData.pointString ? `PostGIS: ${editEventData.pointString}` : null}
+                            placeholder="Search location on Google Places..."
+                          />
+                        </div>
                       )}
                       
                       <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
@@ -1304,7 +1364,19 @@ export default function AdminPage() {
                             )}
                           </>
                         ) : (
-                          <span>{event.location || 'Not specified'}</span>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                            <span>{event.location || 'Not specified'}</span>
+                            {event.coordinates && (
+                              <span style={{ background: 'rgba(63, 102, 79, 0.1)', border: '1px solid rgba(63, 102, 79, 0.25)', padding: '2px 8px', borderRadius: '12px', fontSize: '0.7rem', color: 'var(--color-forest)', fontWeight: 'bold', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                <MapPin size={10} />
+                                {typeof event.coordinates === 'object' && event.coordinates.coordinates
+                                  ? `POINT(${event.coordinates.coordinates[0]} ${event.coordinates.coordinates[1]})`
+                                  : typeof event.coordinates === 'string'
+                                  ? event.coordinates
+                                  : 'Coordinates set'}
+                              </span>
+                            )}
+                          </div>
                         )}
                       </div>
                     </>

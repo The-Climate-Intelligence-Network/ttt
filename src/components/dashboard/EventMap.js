@@ -1,200 +1,317 @@
 'use client';
 
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useRef } from 'react';
 import { MapPin } from 'lucide-react';
+import {
+  Map as MapLibreMap,
+  NavigationControl,
+  AttributionControl,
+  Popup,
+  LngLatBounds,
+} from 'maplibre-gl';
+import 'maplibre-gl/dist/maplibre-gl.css';
 
-const MAP_STYLES = [
-  { featureType: 'water', elementType: 'geometry', stylers: [{ color: '#c9d9cf' }] },
-  { featureType: 'landscape', elementType: 'geometry', stylers: [{ color: '#eef2eb' }] },
-  { featureType: 'road', elementType: 'geometry', stylers: [{ color: '#d4ddd6' }] },
-  { featureType: 'poi', elementType: 'labels', stylers: [{ visibility: 'off' }] },
-  { featureType: 'transit', stylers: [{ visibility: 'off' }] },
-  { featureType: 'administrative', elementType: 'geometry.stroke', stylers: [{ color: '#92C3A4' }] },
-  { featureType: 'all', elementType: 'labels.text.fill', stylers: [{ color: '#3F664F' }] },
-];
-
-function loadGoogleMaps(apiKey) {
-  return new Promise((resolve, reject) => {
-    if (window.google?.maps) {
-      resolve(window.google.maps);
-      return;
-    }
-    const existingScript = document.querySelector('script[src*="maps.googleapis.com"]');
-    if (existingScript) {
-      existingScript.addEventListener('load', () => resolve(window.google.maps));
-      existingScript.addEventListener('error', reject);
-      return;
-    }
-    const script = document.createElement('script');
-    script.src = `https://maps.googleapis.com/maps/api/js?key=${apiKey}&libraries=marker`;
-    script.async = true;
-    script.defer = true;
-    script.onload = () => resolve(window.google.maps);
-    script.onerror = reject;
-    document.head.appendChild(script);
-  });
-}
+// ── Colours (from CIN design system) ──────────────────────────────────────────
+const TEAL   = '#46A6A8'; // event point fill
+const FOREST = '#3F664F'; // popup accent
+const WHITE  = '#FFFFFF';
 
 export default function EventMap({ events }) {
-  const mapRef = useRef(null);
-  const mapInstanceRef = useRef(null);
-  const [mapLoaded, setMapLoaded] = useState(false);
-  const [mapError, setMapError] = useState(false);
-  const apiKey = process.env.NEXT_PUBLIC_GOOGLE_MAP_API_KEY;
+  const containerRef = useRef(null);
+  const mapRef       = useRef(null);
 
-  // Extract markers from events that have coordinates
-  const markers = useCallback(() => {
-    const result = [];
-    if (!events) return result;
+  // Build a GeoJSON FeatureCollection from processed events
+  const buildGeoJSON = (events) => {
+    const features = [];
 
-    events.forEach(event => {
-      if (event.is_multi_location && event.locations) {
-        // Multi-location event: each location may have its own coordinates
-        const locs = typeof event.locations === 'string'
-          ? JSON.parse(event.locations)
-          : event.locations;
-        locs.forEach((loc, i) => {
-          if (loc.latitude && loc.longitude) {
-            result.push({
-              id: `${event.id}-loc-${i}`,
-              lat: loc.latitude,
-              lng: loc.longitude,
-              title: `${event.name} — ${loc.name || `Location ${i + 1}`}`,
-              event,
-              locationName: loc.name || `Location ${i + 1}`,
+    (events || []).forEach((event) => {
+      if (event.is_multi_location && event.locations?.length) {
+        event.locations.forEach((loc, i) => {
+          if (loc.latitude != null && loc.longitude != null) {
+            features.push({
+              type: 'Feature',
+              properties: {
+                id:           `${event.id}-loc-${i}`,
+                name:         event.name,
+                locationName: loc.name || `Location ${i + 1}`,
+                organization: event.organization || '',
+                district:     event.district || '',
+                event_date:   event.event_date || '',
+              },
+              geometry: {
+                type:        'Point',
+                coordinates: [loc.longitude, loc.latitude],
+              },
             });
           }
         });
-      } else if (event.latitude && event.longitude) {
-        // Single-location event with coordinates
-        result.push({
-          id: event.id,
-          lat: event.latitude,
-          lng: event.longitude,
-          title: event.name,
-          event,
-          locationName: event.location || '',
+      } else if (event.latitude != null && event.longitude != null) {
+        features.push({
+          type: 'Feature',
+          properties: {
+            id:           event.id,
+            name:         event.name,
+            locationName: event.location || '',
+            organization: event.organization || '',
+            district:     event.district || '',
+            event_date:   event.event_date || '',
+          },
+          geometry: {
+            type:        'Point',
+            coordinates: [event.longitude, event.latitude],
+          },
         });
       }
     });
-    return result;
+
+    return { type: 'FeatureCollection', features };
+  };
+
+  // Keep a ref to latest events so the map 'load' closure always reads fresh data
+  const eventsRef = useRef(events);
+  useEffect(() => {
+    eventsRef.current = events;
   }, [events]);
 
   useEffect(() => {
-    if (!apiKey || !mapRef.current) return;
+    if (!containerRef.current || mapRef.current) return;
 
-    const markerData = markers();
-    if (markerData.length === 0) return;
+    const map = new MapLibreMap({
+      container: containerRef.current,
+      style:             'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json',
+      center:            [80.7718, 7.8731],
+      zoom:              6.2,
+      minZoom:           5,
+      maxZoom:           16,
+      attributionControl: false,
+      pitchWithRotate:   false,
+      dragRotate:        false,
+    });
 
-    loadGoogleMaps(apiKey)
-      .then((maps) => {
-        // Calculate bounds
-        const bounds = new maps.LatLngBounds();
-        markerData.forEach(m => bounds.extend({ lat: m.lat, lng: m.lng }));
+    mapRef.current = map;
 
-        const map = new maps.Map(mapRef.current, {
-          center: bounds.getCenter(),
-          zoom: 8,
-          styles: MAP_STYLES,
-          disableDefaultUI: false,
-          mapTypeControl: false,
-          streetViewControl: false,
-          fullscreenControl: true,
-          zoomControl: true,
-        });
+    map.addControl(new AttributionControl({ compact: true }), 'bottom-right');
+    map.addControl(new NavigationControl({ showCompass: false }), 'top-right');
 
-        map.fitBounds(bounds, { padding: 60 });
-        mapInstanceRef.current = map;
+    map.on('load', () => {
+      // Force canvas resize to match container — critical when rendered inside a flex/grid parent
+      map.resize();
+      const geojson = buildGeoJSON(eventsRef.current);
 
-        // Add markers
-        const infoWindow = new maps.InfoWindow();
-
-        markerData.forEach(m => {
-          const marker = new maps.Marker({
-            position: { lat: m.lat, lng: m.lng },
-            map,
-            title: m.title,
-            icon: {
-              path: maps.SymbolPath.CIRCLE,
-              scale: 10,
-              fillColor: '#3F664F',
-              fillOpacity: 0.9,
-              strokeColor: '#FCCE55',
-              strokeWeight: 2,
-            },
-          });
-
-          const eventDate = m.event.event_date
-            ? new Date(m.event.event_date).toLocaleDateString('en-US', {
-                year: 'numeric', month: 'short', day: 'numeric'
-              })
-            : '';
-
-          marker.addListener('click', () => {
-            infoWindow.setContent(`
-              <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; padding: 4px; max-width: 260px;">
-                <div style="font-size: 1rem; font-weight: 700; color: #3F664F; margin-bottom: 4px;">
-                  ${m.event.name}
-                </div>
-                ${m.locationName ? `<div style="font-size: 0.85rem; color: #568265; margin-bottom: 2px;">📍 ${m.locationName}</div>` : ''}
-                ${m.event.organization ? `<div style="font-size: 0.8rem; color: #2F3E34; opacity: 0.7;">${m.event.organization}</div>` : ''}
-                ${eventDate ? `<div style="font-size: 0.8rem; color: #2F3E34; opacity: 0.7;">${eventDate}</div>` : ''}
-                ${m.event.district ? `<div style="font-size: 0.8rem; color: #2F3E34; opacity: 0.7;">${m.event.district} District</div>` : ''}
-              </div>
-            `);
-            infoWindow.open(map, marker);
-          });
-        });
-
-        setMapLoaded(true);
-      })
-      .catch((err) => {
-        console.error('Failed to load Google Maps:', err);
-        setMapError(true);
+      map.addSource('events', {
+        type:           'geojson',
+        data:           geojson,
+        cluster:        true,
+        clusterMaxZoom: 12,
+        clusterRadius:  50,
       });
-  }, [apiKey, markers]);
 
-  const markerData = markers();
-  const hasMarkers = markerData.length > 0;
+      // ── Cluster circles ────────────────────────────────────────────────────
+      map.addLayer({
+        id: 'clusters', type: 'circle', source: 'events',
+        filter: ['has', 'point_count'],
+        paint: {
+          'circle-color':        TEAL,
+          'circle-radius':       ['step', ['get', 'point_count'], 20, 5, 26, 10, 34],
+          'circle-opacity':      0.92,
+          'circle-stroke-width': 2.5,
+          'circle-stroke-color': WHITE,
+        },
+      });
 
-  if (!apiKey) {
-    return (
-      <div className="dashboard-section">
-        <p className="section-label">Geographic Distribution</p>
-        <h2 className="section-title">Event Locations</h2>
-        <div className="map-placeholder">
-          <div className="map-placeholder-icon"><MapPin size={32} /></div>
-          <div className="map-placeholder-text">Map API key not configured.</div>
-        </div>
-      </div>
-    );
-  }
+      // ── Cluster count label ────────────────────────────────────────────────
+      map.addLayer({
+        id: 'cluster-count', type: 'symbol', source: 'events',
+        filter: ['has', 'point_count'],
+        layout: {
+          'text-field':   ['get', 'point_count_abbreviated'],
+          'text-font':    ['Open Sans Regular', 'Arial Unicode MS Regular'],
+          'text-size': 13, 'text-anchor': 'center',
+          'text-justify': 'center', 'text-offset': [0, 0.1],
+        },
+        paint: { 'text-color': WHITE },
+      });
+
+      // ── Single-point circles ───────────────────────────────────────────────
+      map.addLayer({
+        id: 'unclustered-point', type: 'circle', source: 'events',
+        filter: ['!', ['has', 'point_count']],
+        paint: {
+          'circle-color':        TEAL,
+          'circle-radius':       10,
+          'circle-opacity':      0.92,
+          'circle-stroke-width': 2.5,
+          'circle-stroke-color': WHITE,
+        },
+      });
+
+      // ── Pulse ring ─────────────────────────────────────────────────────────
+      map.addLayer({
+        id: 'unclustered-pulse', type: 'circle', source: 'events',
+        filter: ['!', ['has', 'point_count']],
+        paint: { 'circle-color': TEAL, 'circle-radius': 16, 'circle-opacity': 0.18 },
+      });
+
+      // ── Click cluster → zoom in ────────────────────────────────────────────
+      map.on('click', 'clusters', (e) => {
+        const features = map.queryRenderedFeatures(e.point, { layers: ['clusters'] });
+        if (!features.length) return;
+        const clusterId = features[0].properties?.cluster_id;
+        map.getSource('events')
+          .getClusterExpansionZoom(clusterId)
+          .then((zoom) => map.easeTo({ center: features[0].geometry.coordinates, zoom }));
+      });
+
+      // ── Popup on single points ─────────────────────────────────────────────
+      const popup = new Popup({
+        closeButton: true, closeOnClick: false,
+        offset: 18, className: 'ttt-map-popup', maxWidth: '280px',
+      });
+
+      map.on('click', 'unclustered-point', (e) => {
+        const p      = e.features[0].properties;
+        const coords = e.features[0].geometry.coordinates.slice();
+        const dateStr = p.event_date
+          ? new Date(p.event_date).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })
+          : '';
+        popup.setLngLat(coords).setHTML(`
+          <div class="ttt-popup-inner">
+            <div class="ttt-popup-title">${p.name}</div>
+            ${p.locationName ? `<div class="ttt-popup-row">📍 ${p.locationName}</div>` : ''}
+            ${p.organization ? `<div class="ttt-popup-row ttt-popup-muted">${p.organization}</div>` : ''}
+            ${dateStr        ? `<div class="ttt-popup-row ttt-popup-muted">${dateStr}</div>` : ''}
+            ${p.district     ? `<div class="ttt-popup-row ttt-popup-muted">${p.district} District</div>` : ''}
+          </div>
+        `).addTo(map);
+      });
+
+      map.on('mouseenter', 'unclustered-point', () => { map.getCanvas().style.cursor = 'pointer'; });
+      map.on('mouseleave', 'unclustered-point', () => { map.getCanvas().style.cursor = ''; });
+      map.on('mouseenter', 'clusters', () => { map.getCanvas().style.cursor = 'pointer'; });
+      map.on('mouseleave', 'clusters', () => { map.getCanvas().style.cursor = ''; });
+
+      // Fit bounds to markers
+      if (geojson.features.length > 0) {
+        const bounds = new LngLatBounds();
+        geojson.features.forEach((f) => bounds.extend(f.geometry.coordinates));
+        if (geojson.features.length === 1) {
+          map.easeTo({ center: geojson.features[0].geometry.coordinates, zoom: 10 });
+        } else {
+          map.fitBounds(bounds, { padding: 60, maxZoom: 12 });
+        }
+      }
+    });
+
+    return () => { map.remove(); mapRef.current = null; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Update GeoJSON source whenever events change after the map is loaded
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const update = () => {
+      const source = map.getSource('events');
+      if (source) {
+        const geojson = buildGeoJSON(events);
+        source.setData(geojson);
+
+        // Re-fit bounds when new markers appear
+        if (geojson.features.length > 0) {
+          const bounds = new LngLatBounds();
+          geojson.features.forEach((f) => bounds.extend(f.geometry.coordinates));
+          if (geojson.features.length === 1) {
+            map.easeTo({ center: geojson.features[0].geometry.coordinates, zoom: 10 });
+          } else {
+            map.fitBounds(bounds, { padding: 60, maxZoom: 12 });
+          }
+        }
+      }
+    };
+
+    if (map.isStyleLoaded()) {
+      update();
+    } else {
+      map.once('load', update);
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [events]);
+
+
+  const hasMarkers = (events || []).some(
+    (e) =>
+      (e.latitude != null && e.longitude != null) ||
+      (e.is_multi_location && e.locations?.some((l) => l.latitude != null && l.longitude != null))
+  );
 
   return (
     <div className="dashboard-section">
       <p className="section-label">Geographic Distribution</p>
       <h2 className="section-title">Event Locations</h2>
       <p className="section-subtitle">
-        Cleanup events mapped across locations. Each pin represents an event
-        site where trash audit data was collected.
+        Cleanup events mapped across Sri Lanka. Click a pin to see event details, or click a
+        cluster to zoom in.
       </p>
 
-      {hasMarkers ? (
-        <div ref={mapRef} className="map-container" />
-      ) : (
-        <div className="map-placeholder">
-          <div className="map-placeholder-icon"><MapPin size={32} /></div>
-          <div className="map-placeholder-text">
-            No events with location coordinates yet. Coordinates will appear as new events are created with location data.
-          </div>
-        </div>
-      )}
+      {/* Popup & control overrides — self-contained, matching CIN palette */}
+      <style>{`
+        .ttt-map-popup .maplibregl-popup-content {
+          background: #fff;
+          border: 1px solid rgba(86, 130, 101, 0.18);
+          border-radius: 10px;
+          padding: 12px 16px;
+          box-shadow: 0 4px 20px rgba(63, 102, 79, 0.14);
+          font-family: inherit;
+          font-size: 13px;
+          color: #2F3E34;
+        }
+        .ttt-map-popup .maplibregl-popup-close-button {
+          color: #568265;
+          font-size: 16px;
+          padding: 4px 8px;
+        }
+        .ttt-map-popup .maplibregl-popup-tip { display: none; }
+        .ttt-popup-inner { display: flex; flex-direction: column; gap: 4px; }
+        .ttt-popup-title {
+          font-size: 0.95rem;
+          font-weight: 700;
+          color: ${FOREST};
+          margin-bottom: 2px;
+        }
+        .ttt-popup-row { font-size: 0.82rem; color: #2F3E34; }
+        .ttt-popup-muted { opacity: 0.65; }
+        .maplibregl-ctrl-group {
+          border-radius: 8px !important;
+          overflow: hidden;
+          box-shadow: 0 2px 8px rgba(0,0,0,0.10) !important;
+        }
+      `}</style>
 
-      {mapError && (
-        <div className="map-placeholder">
-          <div className="map-placeholder-text">Unable to load map. Please try again later.</div>
-        </div>
-      )}
+      {/* Map container is ALWAYS rendered so MapLibre can attach at mount */}
+      <div style={{
+        position: 'relative',
+        borderRadius: 'var(--border-radius-lg)',
+        overflow: 'hidden',
+        border: '1px solid rgba(146, 195, 164, 0.25)',
+      }}>
+        <div ref={containerRef} className="map-container" />
+        {!hasMarkers && (
+          <div style={{
+            position: 'absolute', inset: 0,
+            display: 'flex', flexDirection: 'column',
+            alignItems: 'center', justifyContent: 'center',
+            gap: '12px', pointerEvents: 'none',
+            background: 'rgba(255,255,255,0.75)',
+            borderRadius: 'var(--border-radius-lg)',
+          }}>
+            <MapPin size={32} style={{ color: 'var(--color-forest)', opacity: 0.5 }} />
+            <span style={{ fontSize: '0.95rem', fontWeight: 600, color: 'var(--color-forest)', opacity: 0.6 }}>
+              No events with location coordinates yet.
+            </span>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

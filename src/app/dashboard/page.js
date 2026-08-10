@@ -1,14 +1,31 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import dynamic from 'next/dynamic';
 import { supabase } from '@/lib/supabase';
 import StatsHero from '@/components/dashboard/StatsHero';
 import BrandLeaderboard from '@/components/dashboard/BrandLeaderboard';
 import PhotoGallery from '@/components/dashboard/PhotoGallery';
-import EventMap from '@/components/dashboard/EventMap';
 import EPRSection from '@/components/dashboard/EPRSection';
-import { Loader2 } from 'lucide-react';
+import { Loader2, MapPin } from 'lucide-react';
+
 import './dashboard.css';
+
+// MapLibre GL uses WebGL/browser-only APIs — must be loaded client-side only
+const EventMap = dynamic(() => import('@/components/dashboard/EventMap'), {
+  ssr: false,
+  loading: () => (
+    <div className="dashboard-section">
+      <p className="section-label">Geographic Distribution</p>
+      <h2 className="section-title">Event Locations</h2>
+      <div className="map-placeholder">
+        <div className="map-placeholder-icon"><MapPin size={32} /></div>
+        <div className="map-placeholder-text">Loading map…</div>
+      </div>
+    </div>
+  ),
+});
+
 
 export default function PublicDashboard() {
   const [loading, setLoading] = useState(true);
