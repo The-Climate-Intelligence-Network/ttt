@@ -2,34 +2,7 @@
 
 import { useState, useMemo } from 'react';
 import Image from 'next/image';
-import { X, Search } from 'lucide-react';
-
-// Helper for deterministic pseudo-random values [0, 1) based on a string seed
-const getSeedRandom = (str) => {
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    hash = (hash << 5) - hash + str.charCodeAt(i);
-    hash |= 0;
-  }
-  return (step = 1) => {
-    const x = Math.sin(hash + step * 101.3) * 10000;
-    return x - Math.floor(x);
-  };
-};
-
-// Organic scattered coordinates for up to 10 brand clusters (x%, y%)
-const SCATTER_POSITIONS_10 = [
-  { x: '24%', y: '14%' },
-  { x: '72%', y: '16%' },
-  { x: '48%', y: '36%' },
-  { x: '18%', y: '46%' },
-  { x: '82%', y: '44%' },
-  { x: '35%', y: '68%' },
-  { x: '66%', y: '66%' },
-  { x: '14%', y: '84%' },
-  { x: '86%', y: '82%' },
-  { x: '50%', y: '90%' },
-];
+import { X, Search, Layers } from 'lucide-react';
 
 export default function PhotoGallery({ photos, brands }) {
   const [selectedBrand, setSelectedBrand] = useState('all');
@@ -45,87 +18,159 @@ export default function PhotoGallery({ photos, brands }) {
     return map;
   }, [brands]);
 
-  // Get list of parent brands that actually have photos (or have sub-brands with photos)
-  const brandsWithPhotos = useMemo(() => {
-    const brandIdsWithPhotos = new Set();
+  // Calculate total audit score (sum of item counts) per parent brand (including sub-brands)
+  const brandAuditScores = useMemo(() => {
+    const scores = {};
     photos.forEach(p => {
-      if (p.brand_id) brandIdsWithPhotos.add(p.brand_id);
+      if (!p.brand_id) return;
+      const brand = brandMap[p.brand_id];
+      if (!brand) return;
+      
+      const parentId = brand.parent_id || brand.id;
+      const itemScore = p.count || 1;
+      scores[parentId] = (scores[parentId] || 0) + itemScore;
+      if (brand.id !== parentId) {
+        scores[brand.id] = (scores[brand.id] || 0) + itemScore;
+      }
     });
+    return scores;
+  }, [photos, brandMap]);
+
+  // Get list of parent brands that actually have photos, sorted by total audit score descending
+  const brandsWithPhotos = useMemo(() => {
+    const brandIdsWithPhotos = new Set(photos.map(p => p.brand_id).filter(Boolean));
 
     return brands.filter(b => {
       if (b.parent_id) return false;
       if (brandIdsWithPhotos.has(b.id)) return true;
       const childrenIds = brands.filter(child => child.parent_id === b.id).map(child => child.id);
       return childrenIds.some(id => brandIdsWithPhotos.has(id));
-    }).sort((a, b) => a.name.localeCompare(b.name));
-  }, [photos, brands]);
+    }).sort((a, b) => {
+      const scoreA = brandAuditScores[a.id] || 0;
+      const scoreB = brandAuditScores[b.id] || 0;
+      return scoreB - scoreA || a.name.localeCompare(b.name);
+    });
+  }, [photos, brands, brandAuditScores]);
 
-  // Filter the chips based on search query
+  // Map parent brand ID to rank order (0 = top brand with highest photo count)
+  const parentBrandRankMap = useMemo(() => {
+    const map = {};
+    brandsWithPhotos.forEach((b, index) => {
+      map[b.id] = index;
+    });
+    return map;
+  }, [brandsWithPhotos]);
+
+  // Filter brand chips based on search query
   const filteredChips = useMemo(() => {
     if (!searchQuery.trim()) return brandsWithPhotos;
     const lowerQuery = searchQuery.toLowerCase();
     return brandsWithPhotos.filter(b => b.name.toLowerCase().includes(lowerQuery));
   }, [brandsWithPhotos, searchQuery]);
 
-  // Filter photos by selected brand (including sub-brands when a parent is selected)
+  // Filter & sort photos by top brand rank descending (max 10 photos per brand in Top 10 gallery)
   const filteredPhotos = useMemo(() => {
-    if (selectedBrand === 'all') return photos;
+    let result = [];
 
-    const selected = brandMap[selectedBrand];
-    if (!selected) return photos;
-
-    const childIds = brands
-      .filter(b => b.parent_id === selectedBrand)
-      .map(b => b.id);
-
-    const matchIds = new Set([selectedBrand, ...childIds]);
-    return photos.filter(p => matchIds.has(p.brand_id));
-  }, [photos, selectedBrand, brands, brandMap]);
-
-  // Group photos for clustered display — SORTED BY TOP BRANDS FIRST (total item count descending)
-  const groupedPhotos = useMemo(() => {
-    const groups = {};
-    
-    filteredPhotos.forEach(photo => {
-      const brand = brandMap[photo.brand_id];
-      if (!brand) return;
-
-      let groupBrandId = brand.id;
-      let groupName = brand.name;
-      
-      if (selectedBrand === 'all') {
-        const parentId = brand.parent_id || brand.id;
-        const parentBrand = brandMap[parentId];
-        groupBrandId = parentId;
-        groupName = parentBrand ? parentBrand.name : 'Unknown';
-      }
-
-      if (!groups[groupBrandId]) {
-        groups[groupBrandId] = { name: groupName, photos: [], totalCount: 0 };
-      }
-      groups[groupBrandId].photos.push(photo);
-      groups[groupBrandId].totalCount += (photo.count || 1);
-    });
-    
-    // Sort by total item count descending — TOP BRANDS ON TOP
-    return Object.entries(groups).sort((a, b) => b[1].totalCount - a[1].totalCount);
-  }, [filteredPhotos, selectedBrand, brandMap]);
-
-  // Cap displayed brand clusters to TOP 10 when 'all' is selected
-  const displayGroups = useMemo(() => {
     if (selectedBrand === 'all') {
-      return groupedPhotos.slice(0, 10);
+      const top10Parents = brandsWithPhotos.slice(0, 10).map(b => b.id);
+      const top10ParentSet = new Set(top10Parents);
+
+      const brandPhotoCountsInTop10 = {};
+
+      for (const p of photos) {
+        if (!p.brand_id) continue;
+        const brand = brandMap[p.brand_id];
+        const parentId = brand ? (brand.parent_id || brand.id) : p.brand_id;
+
+        if (top10ParentSet.has(parentId)) {
+          const currentCount = brandPhotoCountsInTop10[parentId] || 0;
+          if (currentCount < 10) {
+            brandPhotoCountsInTop10[parentId] = currentCount + 1;
+            result.push(p);
+          }
+        }
+      }
+    } else {
+      const selected = brandMap[selectedBrand];
+      if (!selected) {
+        result = [...photos];
+      } else {
+        const childIds = brands
+          .filter(b => b.parent_id === selectedBrand)
+          .map(b => b.id);
+
+        const matchIds = new Set([selectedBrand, ...childIds]);
+        result = photos.filter(p => matchIds.has(p.brand_id));
+      }
     }
-    return groupedPhotos;
-  }, [groupedPhotos, selectedBrand]);
+
+    // Sort photos by top parent brand rank (rank 0 = top brand first)
+    return result.sort((a, b) => {
+      const brandA = brandMap[a.brand_id];
+      const parentIdA = brandA ? (brandA.parent_id || brandA.id) : a.brand_id;
+      const rankA = parentBrandRankMap[parentIdA] ?? 9999;
+
+      const brandB = brandMap[b.brand_id];
+      const parentIdB = brandB ? (brandB.parent_id || brandB.id) : b.brand_id;
+      const rankB = parentBrandRankMap[parentIdB] ?? 9999;
+
+      if (rankA !== rankB) {
+        return rankA - rankB;
+      }
+
+      return (b.count || 0) - (a.count || 0);
+    });
+  }, [photos, selectedBrand, brands, brandMap, brandsWithPhotos, parentBrandRankMap]);
+
+  // Generate random-looking yet stable tile spans for photos based on photo ID/URL hash
+  const tileSpanMap = useMemo(() => {
+    const map = {};
+
+    const getHash = (str) => {
+      let hash = 0;
+      for (let i = 0; i < str.length; i++) {
+        hash = (hash << 5) - hash + str.charCodeAt(i);
+        hash |= 0;
+      }
+      return Math.abs(hash);
+    };
+
+    photos.forEach((photo, idx) => {
+      const key = photo.id || photo.proof_photo_url || `photo-${idx}`;
+      const hash = getHash(key);
+      const rand = hash % 100;
+
+      let spanClass = 'collage-tile-standard';
+      if (rand < 15) {
+        spanClass = 'collage-tile-hero';     // ~15% 2x2
+      } else if (rand < 40) {
+        spanClass = 'collage-tile-tall';     // ~25% 1x2
+      } else {
+        spanClass = 'collage-tile-standard'; // ~60% 1x1
+      }
+
+      map[key] = spanClass;
+    });
+
+    return map;
+  }, [photos]);
 
   return (
     <div className="dashboard-section dashboard-section-alt">
-      <p className="section-label">Evidence Collection</p>
-      <h2 className="section-title">Brand Photo Gallery</h2>
-      <p className="section-subtitle">
-        Photographic evidence collected during trash audits, arranged in organic brand clusters.
-      </p>
+      <div className="gallery-section-header">
+        <div>
+          <p className="section-label">Evidence Collection</p>
+          <h2 className="section-title">Brand Photo Gallery</h2>
+          <p className="section-subtitle">
+            Photographic evidence collected during trash audits, organized in an interactive collage gallery.
+          </p>
+        </div>
+        <div className="gallery-stats-badge">
+          <Layers size={16} />
+          <span>{filteredPhotos.length} Photos Displayed</span>
+        </div>
+      </div>
 
       <div className="gallery-header-controls">
         <div className="gallery-search">
@@ -146,146 +191,58 @@ export default function PhotoGallery({ photos, brands }) {
           >
             Top 10
           </button>
-          {filteredChips.map(brand => (
-            <button
-              key={brand.id}
-              className={`gallery-filter-btn ${selectedBrand === brand.id ? 'active' : ''}`}
-              onClick={() => setSelectedBrand(brand.id)}
-            >
-              {brand.name}
-            </button>
-          ))}
+          {filteredChips.map(brand => {
+            const score = brandAuditScores[brand.id] || 0;
+            return (
+              <button
+                key={brand.id}
+                className={`gallery-filter-btn ${selectedBrand === brand.id ? 'active' : ''}`}
+                onClick={() => setSelectedBrand(brand.id)}
+              >
+                {brand.name}
+                {score > 0 && <span className="filter-btn-count">{score}</span>}
+              </button>
+            );
+          })}
           {filteredChips.length === 0 && searchQuery && (
-            <span className="gallery-no-results">No matches found</span>
+            <span className="gallery-no-results">No brand matches found</span>
           )}
         </div>
       </div>
 
-      {displayGroups.length > 0 ? (
-        <div className={`gallery-cluster-container ${selectedBrand !== 'all' ? 'single-brand-view' : ''}`}>
-          {displayGroups.map(([groupId, groupData], clusterIndex) => {
-            const MAX_PHOTOS_PER_CLUSTER = 10;
-            const displayPhotos = groupData.photos.slice(0, MAX_PHOTOS_PER_CLUSTER);
-            const totalPhotos = displayPhotos.length;
-            const rand = getSeedRandom(groupId);
-            const isSingleView = selectedBrand !== 'all';
-
-            // Scattered canvas positioning for non-grid random placement
-            const pos = displayGroups.length > 1 
-              ? (SCATTER_POSITIONS_10[clusterIndex % 10] || { x: '50%', y: '50%' }) 
-              : { x: '50%', y: '50%' };
-
-            // Pseudo-random offset for the Iris brand text bubble
-            const brandX = Math.round((rand(1) - 0.5) * 36);
-            const brandY = Math.round((rand(2) - 0.5) * 36);
-
-            const baseRadius = isSingleView ? 110 : (totalPhotos >= 5 ? 95 : totalPhotos >= 2 ? 75 : 55);
-
-            // Cluster size tier based on prominence
-            const clusterSizeTier = 
-              isSingleView || groupData.totalCount >= 50 || totalPhotos >= 4
-                ? 'cluster-lg'
-                : groupData.totalCount >= 10 || totalPhotos >= 2
-                ? 'cluster-md'
-                : 'cluster-sm';
+      {filteredPhotos.length > 0 ? (
+        <div className="gallery-collage-grid">
+          {filteredPhotos.map((photo, index) => {
+            const brand = brandMap[photo.brand_id];
+            const key = photo.id || photo.proof_photo_url || `photo-${index}`;
+            const spanClass = tileSpanMap[key] || 'collage-tile-standard';
 
             return (
-              <div 
-                key={groupId} 
-                className={`gallery-cluster-group ${clusterSizeTier}`}
-                style={{
-                  '--scatter-x': pos.x,
-                  '--scatter-y': pos.y
-                }}
+              <div
+                key={photo.id || index}
+                className={`collage-tile ${spanClass}`}
+                onClick={() => setLightboxPhoto(photo)}
               >
-                {/* Iris Brand Text Bubble at Organic Center Offset */}
-                <div 
-                  className="cluster-brand-badge"
-                  style={{
-                    left: `calc(50% + ${brandX}px)`,
-                    top: `calc(50% + ${brandY}px)`
-                  }}
-                  onClick={() => setSelectedBrand(groupId)}
-                  title={`Filter by ${groupData.name}`}
-                >
-                  <span className="brand-badge-name">{groupData.name}</span>
-                  <span className="brand-badge-count">{groupData.totalCount}</span>
-                </div>
+                <Image
+                  src={photo.proof_photo_url}
+                  alt={brand ? `${brand.name} waste evidence` : 'Waste evidence'}
+                  fill
+                  sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
+                  style={{ objectFit: 'cover' }}
+                  unoptimized
+                  loading={index < 8 ? 'eager' : 'lazy'}
+                  className="collage-image"
+                />
 
-                {/* Photo Bubbles in Organic Natural Placement (Max 20 per cluster) */}
-                <div className="gallery-cluster-photos">
-                  {displayPhotos.map((photo, index) => {
-                    const brand = brandMap[photo.brand_id];
-
-                    const pRand1 = rand(index * 10 + 3);
-                    const pRand2 = rand(index * 10 + 4);
-                    const pRand3 = rand(index * 10 + 5);
-                    
-                    // Prominence-based size bounds (larger when single brand is selected or for top brands)
-                    const minSize = isSingleView ? 115 : (clusterSizeTier === 'cluster-lg' ? 95 : clusterSizeTier === 'cluster-md' ? 75 : 65);
-                    const maxSize = isSingleView ? 175 : (clusterSizeTier === 'cluster-lg' ? 195 : clusterSizeTier === 'cluster-md' ? 115 : 95);
-                    const bubbleSize = Math.round(minSize + pRand1 * (maxSize - minSize));
-
-                    // Base angle with organic random jitter (+/- 25 deg)
-                    const baseAngle = (index / totalPhotos) * 2 * Math.PI - Math.PI / 2;
-                    const jitter = (pRand1 - 0.5) * 0.95;
-                    const angle = baseAngle + jitter;
-
-                    // Distance with organic random jitter
-                    const rFactor = 0.75 + pRand2 * 0.55;
-                    const r = baseRadius * rFactor;
-
-                    const x = Math.round(Math.cos(angle) * r);
-                    const y = Math.round(Math.sin(angle) * r);
-
-                    const hoverFactor = 1.45 + pRand3 * 0.35;
-                    const xHover = Math.round(Math.cos(angle) * r * hoverFactor);
-                    const yHover = Math.round(Math.sin(angle) * r * hoverFactor);
-
-                    const floatDuration = (4.5 + pRand2 * 3).toFixed(1);
-                    const floatDelay = (pRand3 * 2).toFixed(1);
-
-                    return (
-                      <div
-                        key={photo.id}
-                        className="gallery-bubble-orbit"
-                        style={{
-                          width: `${bubbleSize}px`,
-                          height: `${bubbleSize}px`,
-                          left: `calc(50% + ${x}px)`,
-                          top: `calc(50% + ${y}px)`,
-                          '--x-hover': `${xHover}px`,
-                          '--y-hover': `${yHover}px`,
-                        }}
-                        onClick={(e) => { 
-                          e.stopPropagation(); 
-                          setLightboxPhoto(photo); 
-                        }}
-                      >
-                        <div 
-                          className="gallery-bubble-inner"
-                          style={{
-                            animationDuration: `${floatDuration}s`,
-                            animationDelay: `${floatDelay}s`
-                          }}
-                        >
-                          <Image
-                            src={photo.proof_photo_url}
-                            alt={brand ? `${brand.name} waste evidence` : 'Waste evidence'}
-                            fill
-                            sizes="(max-width: 768px) 120px, 200px"
-                            style={{ objectFit: 'cover' }}
-                            quality={75}
-                            loading="lazy"
-                          />
-                          <div className="gallery-bubble-overlay">
-                            <span className="bubble-brand">{brand?.name || 'Unknown'}</span>
-                            {photo.count > 0 && <span className="bubble-count">×{photo.count}</span>}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
+                <div className="collage-tile-overlay">
+                  <div className="collage-tile-top">
+                    {brand && (
+                      <span className="collage-brand-badge">{brand.name}</span>
+                    )}
+                    {photo.count > 0 && (
+                      <span className="collage-count-badge">×{photo.count}</span>
+                    )}
+                  </div>
                 </div>
               </div>
             );
@@ -295,16 +252,17 @@ export default function PhotoGallery({ photos, brands }) {
         <div className="gallery-empty">
           {selectedBrand === 'all'
             ? 'No photos have been collected yet.'
-            : 'No photos for this brand yet.'}
+            : 'No photos found for the selected brand filter.'}
         </div>
       )}
 
-      {/* Lightbox - Loads full resolution image when opened */}
+      {/* Lightbox - Full resolution view */}
       {lightboxPhoto && (
         <div className="lightbox-overlay" onClick={() => setLightboxPhoto(null)}>
           <button
             className="lightbox-close"
             onClick={(e) => { e.stopPropagation(); setLightboxPhoto(null); }}
+            aria-label="Close Lightbox"
           >
             <X size={18} />
           </button>
@@ -314,8 +272,14 @@ export default function PhotoGallery({ photos, brands }) {
               alt={brandMap[lightboxPhoto.brand_id]?.name || 'Evidence photo'}
             />
             <div className="lightbox-caption">
-              {brandMap[lightboxPhoto.brand_id]?.name || 'Unknown Brand'}
-              {lightboxPhoto.count > 0 && ` — ${lightboxPhoto.count} item${lightboxPhoto.count !== 1 ? 's' : ''}`}
+              <div className="lightbox-caption-title">
+                {brandMap[lightboxPhoto.brand_id]?.name || 'Unknown Brand'}
+              </div>
+              {lightboxPhoto.count > 0 && (
+                <div className="lightbox-caption-sub">
+                  {lightboxPhoto.count} item{lightboxPhoto.count !== 1 ? 's' : ''} logged in audit
+                </div>
+              )}
             </div>
           </div>
         </div>
