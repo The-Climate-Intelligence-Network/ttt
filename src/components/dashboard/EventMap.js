@@ -16,6 +16,34 @@ const TEAL   = '#46A6A8'; // event point fill
 const FOREST = '#3F664F'; // popup accent
 const WHITE  = '#FFFFFF';
 
+// ── Ultra-reliable light basemap style ───────────────────────────────────────
+const CARTO_POSITRON_STYLE = {
+  version: 8,
+  glyphs: 'https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf',
+  sources: {
+    'carto-positron': {
+      type: 'raster',
+      tiles: [
+        'https://a.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png',
+        'https://b.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png',
+        'https://c.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png',
+        'https://d.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png',
+      ],
+      tileSize: 256,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
+    },
+  },
+  layers: [
+    {
+      id: 'carto-positron-layer',
+      type: 'raster',
+      source: 'carto-positron',
+      minzoom: 0,
+      maxzoom: 19,
+    },
+  ],
+};
+
 export default function EventMap({ events }) {
   const containerRef = useRef(null);
   const mapRef       = useRef(null);
@@ -25,15 +53,18 @@ export default function EventMap({ events }) {
     const features = [];
 
     (events || []).forEach((event) => {
+      let addedFromLocations = false;
+
       if (event.is_multi_location && event.locations?.length) {
         event.locations.forEach((loc, i) => {
           if (loc.latitude != null && loc.longitude != null) {
+            addedFromLocations = true;
             features.push({
               type: 'Feature',
               properties: {
                 id:           `${event.id}-loc-${i}`,
                 name:         event.name,
-                locationName: loc.name || `Location ${i + 1}`,
+                locationName: typeof loc === 'string' ? loc : (loc.name || `Location ${i + 1}`),
                 organization: event.organization || '',
                 district:     event.district || '',
                 event_date:   event.event_date || '',
@@ -45,7 +76,9 @@ export default function EventMap({ events }) {
             });
           }
         });
-      } else if (event.latitude != null && event.longitude != null) {
+      }
+
+      if (!addedFromLocations && event.latitude != null && event.longitude != null) {
         features.push({
           type: 'Feature',
           properties: {
@@ -78,7 +111,7 @@ export default function EventMap({ events }) {
 
     const map = new MapLibreMap({
       container: containerRef.current,
-      style:             'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json',
+      style:             CARTO_POSITRON_STYLE,
       center:            [80.7718, 7.8731],
       zoom:              6.2,
       minZoom:           5,
@@ -89,6 +122,16 @@ export default function EventMap({ events }) {
     });
 
     mapRef.current = map;
+
+    // ResizeObserver ensures canvas resizes whenever container dimensions change (e.g. mobile responsive reflow)
+    const resizeObserver = new ResizeObserver(() => {
+      if (mapRef.current) {
+        mapRef.current.resize();
+      }
+    });
+    if (containerRef.current) {
+      resizeObserver.observe(containerRef.current);
+    }
 
     map.addControl(new AttributionControl({ compact: true }), 'bottom-right');
     map.addControl(new NavigationControl({ showCompass: false }), 'top-right');
@@ -202,7 +245,11 @@ export default function EventMap({ events }) {
       }
     });
 
-    return () => { map.remove(); mapRef.current = null; };
+    return () => {
+      resizeObserver.disconnect();
+      map.remove();
+      mapRef.current = null;
+    };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

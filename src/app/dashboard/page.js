@@ -74,7 +74,7 @@ export default function PublicDashboard() {
         `);
 
       // 3. Fetch events with coordinates (PostGIS point → extract lat/lng via RPC or raw)
-      const { data: eventsData } = await supabase
+      const { data: eventsData, error: eventsErr } = await supabase
         .from('events')
         .select('id, name, is_active, event_date, district, location, is_multi_location, locations, organization, place_id, coordinates')
         .order('created_at', { ascending: false });
@@ -84,48 +84,72 @@ export default function PublicDashboard() {
         .from('teams')
         .select('id', { count: 'exact', head: true });
 
-      // Process events — parse PostGIS coordinates
-      const processedEvents = (eventsData || []).map(event => {
-        let lat = null;
-        let lng = null;
+      // Helper to parse lat/lng from any coordinate representation (GeoJSON, WKT, JSON, or LatLng object)
+      const parseCoords = (coords) => {
+        if (!coords) return { lat: null, lng: null };
 
-        // PostGIS geometry returned as GeoJSON or WKT by Supabase
-        if (event.coordinates) {
-          const coords = event.coordinates;
-          if (typeof coords === 'object' && coords.coordinates) {
-            // GeoJSON format: { type: "Point", coordinates: [lng, lat] }
-            lng = coords.coordinates[0];
-            lat = coords.coordinates[1];
-          } else if (typeof coords === 'string') {
-            // WKT format: POINT(lng lat) or SRID=4326;POINT(lng lat)
-            const match = coords.match(/POINT\s*\(\s*([-\d.]+)\s+([-\d.]+)\s*\)/i);
-            if (match) {
-              lng = parseFloat(match[1]);
-              lat = parseFloat(match[2]);
-            }
+        // GeoJSON object or LatLng object
+        if (typeof coords === 'object') {
+          if (Array.isArray(coords.coordinates) && coords.coordinates.length >= 2) {
+            return { lng: parseFloat(coords.coordinates[0]), lat: parseFloat(coords.coordinates[1]) };
+          }
+          if (coords.latitude != null && coords.longitude != null) {
+            return { lat: parseFloat(coords.latitude), lng: parseFloat(coords.longitude) };
+          }
+          if (coords.lat != null && coords.lng != null) {
+            return { lat: parseFloat(coords.lat), lng: parseFloat(coords.lng) };
           }
         }
+
+        // String representations
+        if (typeof coords === 'string') {
+          const trimmed = coords.trim();
+          // WKT / EWKT: POINT(lng lat) or SRID=4326;POINT(lng lat)
+          const wktMatch = trimmed.match(/POINT\s*\(\s*([-\d.]+)\s+([-\d.]+)\s*\)/i);
+          if (wktMatch) {
+            return { lng: parseFloat(wktMatch[1]), lat: parseFloat(wktMatch[2]) };
+          }
+
+          // JSON string
+          if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+            try {
+              return parseCoords(JSON.parse(trimmed));
+            } catch (e) {}
+          }
+        }
+
+        return { lat: null, lng: null };
+      };
+
+      // Process events — parse PostGIS coordinates
+      const processedEvents = (eventsData || []).map(event => {
+        const { lat, lng } = parseCoords(event.coordinates);
 
         // Process multi-location locations for coordinates
         let processedLocations = [];
         if (event.is_multi_location && event.locations) {
-          const locs = typeof event.locations === 'string'
-            ? JSON.parse(event.locations)
-            : event.locations;
-          processedLocations = locs.map(loc => {
-            let locLat = null;
-            let locLng = null;
-            if (loc.coordinates) {
-              if (typeof loc.coordinates === 'object' && loc.coordinates.coordinates) {
-                locLng = loc.coordinates.coordinates[0];
-                locLat = loc.coordinates.coordinates[1];
+          let locs = [];
+          try {
+            locs = typeof event.locations === 'string'
+              ? JSON.parse(event.locations)
+              : event.locations;
+          } catch (e) {
+            locs = [];
+          }
+
+          if (Array.isArray(locs)) {
+            processedLocations = locs.map(loc => {
+              if (typeof loc === 'string') {
+                return { name: loc, latitude: null, longitude: null };
               }
-            } else if (loc.latitude && loc.longitude) {
-              locLat = loc.latitude;
-              locLng = loc.longitude;
-            }
-            return { ...loc, latitude: locLat, longitude: locLng };
-          });
+              const p = parseCoords(loc.coordinates || loc);
+              return {
+                ...loc,
+                latitude: p.lat ?? loc.latitude ?? null,
+                longitude: p.lng ?? loc.longitude ?? null,
+              };
+            });
+          }
         }
 
         return {
