@@ -131,7 +131,7 @@ export default function AddBrandModal({ onClose }) {
     return !hasPhotoInGroup;
   };
 
-  const confirmAdd = async () => {
+  const confirmAdd = () => {
     if (isUploading) return;
     if (isPhotoRequired() && !proofPhotoUrl) return;
 
@@ -142,9 +142,9 @@ export default function AddBrandModal({ onClose }) {
       store.incrementBrand(selectedBrand.id, proofPhotoUrl);
     }
 
-    // Force immediate sync of the new brand and proof photo
-    await syncCurrentState({ syncTally: true });
+    // Close immediately, then sync the new brand and proof photo in the background
     onClose();
+    syncCurrentState({ syncTally: true });
   };
 
   return (
